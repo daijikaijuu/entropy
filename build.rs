@@ -29,6 +29,9 @@ fn main() {
         );
     }
 
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        build_fcitx5_addon();
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -57,6 +60,25 @@ fn main() {
     res.compile().expect(
         "failed to embed Windows resources; refusing to build a Windows binary without an icon",
     );
+}
+
+// A build with the Fcitx5 SDK can ship the addon to desktops that only
+// have the runtime. Otherwise the installer builds against the local SDK.
+fn build_fcitx5_addon() {
+    println!("cargo:rerun-if-changed=linux/fcitx5/entropy.cpp");
+    println!("cargo:rerun-if-changed=linux/fcitx5/setup.sh");
+    println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
+    let addon = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("libentropy.so");
+    let native = env::var_os("HOST") == env::var_os("TARGET");
+    if native && Command::new("sh")
+        .args(["linux/fcitx5/setup.sh", "build"])
+        .arg(&addon)
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        return;
+    }
+    std::fs::write(addon, []).expect("create empty Fcitx5 addon placeholder");
 }
 
 fn public_version() -> String {

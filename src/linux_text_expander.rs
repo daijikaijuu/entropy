@@ -103,6 +103,7 @@ fn kwin_runs_ibus() -> Option<bool> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TextExpanderProbe {
     pub(crate) desktop: LinuxDesktop,
+    pub(crate) fcitx5: Option<Fcitx5Session>,
     /// `None` when no ibus-daemon runs.
     pub(crate) ibus: Option<IbusSession>,
     /// GNOME only; `None` when the sources could not be read.
@@ -120,10 +121,80 @@ pub(crate) struct IbusSession {
     pub(crate) active: Option<Option<u8>>,
 }
 
+pub(crate) fn fcitx5_installed() -> bool {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")))
+        .is_some_and(|data| {
+            data.join("fcitx5/addon/entropy-text-expander.conf")
+                .is_file()
+        })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fcitx5Session {
+    Missing,
+    Disabled,
+    NotLoaded,
+    OtherInputMethod,
+    Active,
+}
+
+fn fcitx5_session() -> Option<Fcitx5Session> {
+    use Fcitx5Session::*;
+    let bus = zbus::blocking::Connection::session().ok()?;
+    let controller = zbus::blocking::Proxy::new(
+        &bus,
+        "org.fcitx.Fcitx5",
+        "/controller",
+        "org.fcitx.Fcitx.Controller1",
+    )
+    .ok()?;
+    let addons: Vec<(String, String, String, i32, bool, bool)> = controller
+        .call_with_flags(
+            "GetAddons",
+            zbus::proxy::MethodFlags::NoAutoStart.into(),
+            &(),
+        )
+        .ok()??;
+    let Some(addon) = addons
+        .iter()
+        .find(|addon| addon.0 == "entropy-text-expander")
+    else {
+        return Some(Missing);
+    };
+    if !addon.5 {
+        return Some(Disabled);
+    }
+
+    // GetAddons reports configuration. Check that the addon is actually
+    // loaded by the same daemon that owns the Fcitx5 controller.
+    let dbus = zbus::blocking::fdo::DBusProxy::new(&bus).ok()?;
+    let owner = |name: &'static str| dbus.get_name_owner(name.try_into().ok()?).ok();
+    let daemon = owner("org.fcitx.Fcitx5")?;
+    if owner("org.ergohaven.Entropy.Fcitx5").as_ref() != Some(&daemon) {
+        return Some(NotLoaded);
+    }
+    let method: String = controller
+        .call_with_flags(
+            "CurrentInputMethod",
+            zbus::proxy::MethodFlags::NoAutoStart.into(),
+            &(),
+        )
+        .ok()??;
+    Some(if method.starts_with("keyboard-") {
+        Active
+    } else {
+        OtherInputMethod
+    })
+}
+
 pub(crate) fn probe() -> TextExpanderProbe {
     let desktop = linux_desktop();
     TextExpanderProbe {
         desktop,
+        fcitx5: fcitx5_session(),
         ibus: crate::smart_input::running_ibus().map(|connection| IbusSession {
             engine_listed: crate::smart_input::ibus_lists_entropy_engine(&connection)
                 .unwrap_or(false),

@@ -330,12 +330,14 @@ impl EntropyApp {
             #[cfg(target_os = "linux")]
             pending_text_expander_probe: None,
             #[cfg(target_os = "linux")]
-            text_expander_ibus_modal: None,
+            text_expander_setup_modal: None,
             import_progress_started_at: None,
             import_progress_title: String::new(),
             import_progress_body: String::new(),
             #[cfg(target_os = "linux")]
             linux_setup_task: None,
+            #[cfg(target_os = "linux")]
+            fcitx5_setup_result: None,
             dark_mode,
             last_applied_theme: None,
             native_time_offset: 0.0,

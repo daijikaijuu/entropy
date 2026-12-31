@@ -99,9 +99,37 @@ included udev rule manually from a source checkout:
 
 Replug the device after installing the rule.
 
+## Linux Text Expander (Fcitx5)
+
+If your desktop already uses Fcitx5, install the Entropy addon for your user
+account. It works with Fcitx5 keyboard layouts and uses the same Text Expander
+settings and rule files as IBus. Keep your existing layouts.
+
+Install Python 3. When Entropy is built with the Fcitx5 development package,
+it bundles a compiled addon. If the bundle is missing or incompatible, the
+installer builds the addon locally using a C++20 compiler, pkg-config and
+the Fcitx5 Core development package (`fcitx5-devel` on Fedora or
+`libfcitx5core-dev` on Debian and Ubuntu). GNOME application exclusions also
+require Python Gio and the Entropy foreground service.
+
+1. In Entropy, open **Text Expander** and choose **Install** on the **Fcitx5** row.
+2. When the row says **Restart Fcitx5**, restart it from its tray menu or sign
+   out and back in. If setup fails, hover over the row to see the error.
+3. Enable Text Expander and try an enabled shortcut in an application using
+   Fcitx5. If the addon was disabled, enable **Entropy Text Expander** in
+   Fcitx5's addon settings.
+
+For WezTerm, set `config.use_ime = true` in `wezterm.lua` and restart
+WezTerm. Type the shortcut directly, without a trailing space or Enter.
+
+Use **Reinstall** after a Fcitx5 library upgrade. To uninstall, choose
+**Remove** on the Fcitx5 row and restart Fcitx5. From a source checkout you
+can also run `sh linux/fcitx5/setup.sh install` or
+`sh linux/fcitx5/setup.sh uninstall`.
+
 ## Linux Text Expander (IBus)
 
-On Linux, Entropy uses IBus for Text Expander input. Use
+For IBus, use
 the **Install IBus** action in Entropy settings to install the bundled Entropy
 IBus engine. The AppImage includes the installer and engine, so a separate source
 checkout is not required.

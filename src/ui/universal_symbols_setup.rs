@@ -2,7 +2,7 @@ use super::*;
 
 #[cfg(target_os = "linux")]
 pub(super) struct LinuxSetupTask {
-    script: String,
+    pub(super) script: String,
     args: Vec<String>,
     backend: String,
     receiver: std::sync::mpsc::Receiver<LinuxSetupResult>,
@@ -832,15 +832,22 @@ impl EntropyApp {
     }
 
     #[cfg(target_os = "linux")]
-    fn run_linux_setup_script(
+    pub(super) fn run_linux_setup_script(
         &mut self,
         script: &str,
         args: &[&str],
         backend: &str,
         reload: Option<IbusReloadAfterSetup>,
     ) {
+        let fcitx5 = script == "linux/fcitx5/setup.sh";
+        if fcitx5 {
+            self.fcitx5_setup_result = None;
+        }
         let Some(script_path) = crate::linux_setup::setup_script_path(script) else {
             self.status_msg = format!("Could not find {script}; run it from the Entropy folder");
+            if fcitx5 {
+                self.fcitx5_setup_result = Some(Err(self.status_msg.clone()));
+            }
             return;
         };
 
@@ -853,7 +860,12 @@ impl EntropyApp {
                 )
                 .to_owned();
             }
-            Err(err) => self.status_msg = err,
+            Err(err) => {
+                if fcitx5 {
+                    self.fcitx5_setup_result = Some(Err(err.clone()));
+                }
+                self.status_msg = err;
+            }
         }
     }
 
@@ -881,6 +893,7 @@ impl EntropyApp {
             .take()
             .expect("Linux setup task disappeared while polling");
         let lang = self.app_settings.language;
+        let success = output.as_ref().is_ok_and(|output| output.status.success());
         self.status_msg = match output {
             Ok(output) if output.status.success() => {
                 linux_setup_success_status(lang, &task.script, &task.args, reload)
@@ -899,7 +912,15 @@ impl EntropyApp {
         // The worker may finish after the rows have cached the old state.
         self.ibus_registration.invalidate();
         self.invalidate_text_expander_probe();
-        crate::smart_input::refresh_installed_ibus_backend();
+        if task.script == "linux/fcitx5/setup.sh" {
+            self.fcitx5_setup_result = Some(if success {
+                Ok(())
+            } else {
+                Err(self.status_msg.clone())
+            });
+        } else {
+            crate::smart_input::refresh_installed_ibus_backend();
+        }
         ctx.request_repaint();
     }
 
@@ -1348,6 +1369,9 @@ fn linux_setup_success_status(
 ) -> String {
     use crate::smart_input::IbusReload;
 
+    if script == "linux/fcitx5/setup.sh" {
+        return crate::i18n::tr_catalog(lang, "text_expander.fcitx5_restart").to_owned();
+    }
     if let Some(action) = gnome_input_sources_action(script, args) {
         let key = if action == "restore" {
             "text_expander.gnome_sources_restored_status"
@@ -1387,7 +1411,9 @@ fn linux_setup_success_status(
 
 #[cfg(target_os = "linux")]
 fn linux_setup_progress_status_key(script: &str) -> &'static str {
-    if script == GNOME_INPUT_SOURCES_SCRIPT {
+    if script == "linux/fcitx5/setup.sh" {
+        "text_expander.fcitx5_progress"
+    } else if script == GNOME_INPUT_SOURCES_SCRIPT {
         "text_expander.gnome_sources_working_status"
     } else if script.contains("uninstall") {
         "universal_symbols_setup.ibus_uninstalling_status"
@@ -1398,7 +1424,9 @@ fn linux_setup_progress_status_key(script: &str) -> &'static str {
 
 #[cfg(target_os = "linux")]
 fn linux_setup_action_label(script: &str, args: &[String]) -> &'static str {
-    if gnome_input_sources_action(script, args).is_some() {
+    if script == "linux/fcitx5/setup.sh" && args.first().is_some_and(|arg| arg == "uninstall") {
+        "uninstall"
+    } else if gnome_input_sources_action(script, args).is_some() {
         "input sources change"
     } else if script.contains("uninstall") {
         "uninstall"

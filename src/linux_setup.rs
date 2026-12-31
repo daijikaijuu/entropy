@@ -21,6 +21,21 @@ struct BundledLinuxFile {
 
 const BUNDLED_LINUX_FILES: &[BundledLinuxFile] = &[
     BundledLinuxFile {
+        path: "linux/fcitx5/libentropy.so",
+        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/libentropy.so")),
+        executable: false,
+    },
+    BundledLinuxFile {
+        path: "linux/fcitx5/setup.sh",
+        bytes: include_bytes!("../linux/fcitx5/setup.sh"),
+        executable: true,
+    },
+    BundledLinuxFile {
+        path: "linux/fcitx5/entropy.cpp",
+        bytes: include_bytes!("../linux/fcitx5/entropy.cpp"),
+        executable: false,
+    },
+    BundledLinuxFile {
         path: "linux/ibus/install-user.sh",
         bytes: include_bytes!("../linux/ibus/install-user.sh"),
         executable: true,
@@ -191,6 +206,9 @@ fn xdg_data_home() -> Option<PathBuf> {
 }
 
 pub(crate) fn setup_script_path(script: &str) -> Option<PathBuf> {
+    if script == "linux/fcitx5/setup.sh" {
+        return materialize_bundled_resource_group(script).ok();
+    }
     find_existing_resource(script).or_else(|| materialize_bundled_resource_group(script).ok())
 }
 
@@ -269,10 +287,11 @@ fn materialize_bundled_resource_group(resource: &str) -> std::io::Result<PathBuf
         ));
     };
     let root = bundled_resource_root();
-    for file in BUNDLED_LINUX_FILES
-        .iter()
-        .filter(|file| Path::new(file.path).starts_with(group_dir))
-    {
+    for file in BUNDLED_LINUX_FILES.iter().filter(|file| {
+        Path::new(file.path).starts_with(group_dir)
+            || (group_dir == Path::new("linux/fcitx5")
+                && file.path == "linux/ibus/entropy-ibus-engine")
+    }) {
         write_bundled_file(&root, file)?;
     }
     Ok(root.join(resource))

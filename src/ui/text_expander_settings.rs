@@ -69,7 +69,7 @@ impl EntropyApp {
         );
         self.draw_text_expander_rule_editor(ui.ctx(), metrics);
         #[cfg(target_os = "linux")]
-        self.draw_text_expander_ibus_modal(ui.ctx(), metrics);
+        self.draw_text_expander_setup_modal(ui.ctx(), metrics);
     }
 
     fn draw_text_expander_list_with_actions(
@@ -430,6 +430,10 @@ impl EntropyApp {
                 suppress_tooltips,
             ),
             #[cfg(target_os = "linux")]
+            2 => self.draw_fcitx5_row(ui, content_width, row_height, metrics, lang),
+            #[cfg(target_os = "linux")]
+            3 => self.draw_fcitx5_status_row(ui, content_width, row_height, metrics, lang, suppress_tooltips),
+            #[cfg(target_os = "linux")]
             _ => self.draw_text_expander_gnome_sources_row(
                 ui,
                 content_width,
@@ -441,6 +445,72 @@ impl EntropyApp {
             #[cfg(not(target_os = "linux"))]
             _ => {}
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn draw_fcitx5_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        content_width: f32,
+        row_height: f32,
+        metrics: crate::ui_style::ResponsiveMetrics,
+        lang: crate::i18n::Language,
+    ) {
+        let installed = crate::linux_text_expander::fcitx5_installed();
+        let busy = self.linux_setup_task.is_some() || self.pending_ibus_reload.is_some();
+        let tr = |key| crate::i18n::tr_catalog(lang, key);
+        let hint = if installed {
+            tr("text_expander.fcitx5_restart")
+        } else {
+            tr("text_expander.fcitx5_hint")
+        };
+        let size = egui::vec2(metrics.value(148.0), metrics.settings_control_height());
+        let remove = egui::vec2(metrics.value(78.0), size.y);
+        let gap = metrics.value(8.0);
+        crate::ui_style::settings_list_row_with_tooltip(
+            ui,
+            content_width,
+            row_height,
+            "Fcitx5",
+            true,
+            Some(hint),
+            size.x + gap + remove.x,
+            |ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                let label = if installed {
+                    "text_expander.fcitx5_reinstall"
+                } else {
+                    "text_expander.fcitx5_install"
+                };
+                if crate::ui_style::modern_button(ui, tr(label), size, !busy)
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    self.run_linux_setup_script(
+                        "linux/fcitx5/setup.sh",
+                        &["install"],
+                        "Fcitx5",
+                        None,
+                    );
+                }
+                if crate::ui_style::modern_button(
+                    ui,
+                    tr("text_expander.fcitx5_remove"),
+                    remove,
+                    installed && !busy,
+                )
+                .on_hover_text(tr("text_expander.fcitx5_restart"))
+                .clicked()
+                {
+                    self.run_linux_setup_script(
+                        "linux/fcitx5/setup.sh",
+                        &["uninstall"],
+                        "Fcitx5",
+                        None,
+                    );
+                }
+            },
+        );
     }
 
     /// Keeps the look at the session fresh while the page is open: taken on a
@@ -517,32 +587,133 @@ impl EntropyApp {
             probe.and_then(|probe| probe.kwin_runs_ibus),
             crate::linux_text_expander::nixos() && !registration.system,
         );
+        self.draw_input_method_status(
+            ui,
+            content_width,
+            row_height,
+            metrics,
+            lang,
+            suppress_tooltips,
+            "text_expander.ibus_status_label",
+            text_expander_setup_state_key(state),
+            crate::i18n::tr_catalog(lang, hint),
+            TextExpanderSetupModal::Steps,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn draw_fcitx5_status_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        content_width: f32,
+        row_height: f32,
+        metrics: crate::ui_style::ResponsiveMetrics,
+        lang: crate::i18n::Language,
+        suppress_tooltips: bool,
+    ) {
+        use crate::linux_text_expander::Fcitx5Session::*;
+        let tr = |key| crate::i18n::tr_catalog(lang, key);
+        let running = self
+            .linux_setup_task
+            .as_ref()
+            .is_some_and(|task| task.script == "linux/fcitx5/setup.sh");
+        let probe = self.current_text_expander_probe();
+        let installed = crate::linux_text_expander::fcitx5_installed();
+        let (state, hint) = match &self.fcitx5_setup_result {
+            _ if running => (
+                "text_expander.fcitx5_progress",
+                tr("text_expander.fcitx5_progress"),
+            ),
+            Some(Err(error)) => ("text_expander.fcitx5_failed", error.as_str()),
+            _ if probe.is_none() => (
+                "text_expander.ibus_state_checking",
+                tr("text_expander.fcitx5_hint"),
+            ),
+            _ => match probe.and_then(|probe| probe.fcitx5) {
+                Some(Active) if !installed && self.fcitx5_setup_result.is_some() => (
+                    "text_expander.fcitx5_restart_short",
+                    tr("text_expander.fcitx5_restart"),
+                ),
+                Some(Active) => (
+                    "text_expander.fcitx5_active",
+                    tr("text_expander.fcitx5_enabled"),
+                ),
+                Some(OtherInputMethod) => (
+                    "text_expander.fcitx5_other",
+                    tr("text_expander.fcitx5_layout"),
+                ),
+                Some(Disabled) => (
+                    "text_expander.fcitx5_disabled",
+                    tr("text_expander.fcitx5_enable"),
+                ),
+                Some(NotLoaded) => (
+                    "text_expander.fcitx5_not_loaded",
+                    tr("text_expander.fcitx5_restart"),
+                ),
+                _ if !installed => (
+                    "text_expander.fcitx5_missing",
+                    tr("text_expander.fcitx5_hint"),
+                ),
+                Some(Missing) => (
+                    "text_expander.fcitx5_restart_short",
+                    tr("text_expander.fcitx5_restart"),
+                ),
+                None => ("text_expander.fcitx5_off", tr("text_expander.fcitx5_start")),
+            },
+        };
+        let hint = hint.to_owned();
+        self.draw_input_method_status(
+            ui,
+            content_width,
+            row_height,
+            metrics,
+            lang,
+            suppress_tooltips,
+            "text_expander.fcitx5_status",
+            state,
+            &hint,
+            TextExpanderSetupModal::Fcitx5Steps,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[allow(clippy::too_many_arguments)]
+    fn draw_input_method_status(
+        &mut self,
+        ui: &mut egui::Ui,
+        content_width: f32,
+        row_height: f32,
+        metrics: crate::ui_style::ResponsiveMetrics,
+        lang: crate::i18n::Language,
+        suppress_tooltips: bool,
+        status_key: &'static str,
+        state_key: &'static str,
+        hint: &str,
+        modal: TextExpanderSetupModal,
+    ) {
         let color = crate::ui_style::muted_text(ui.visuals().dark_mode);
         let steps_size = egui::vec2(metrics.value(78.0), metrics.settings_control_height());
         crate::ui_style::settings_list_row_with_tooltip(
             ui,
             content_width,
             row_height,
-            crate::i18n::tr_catalog(lang, "text_expander.ibus_status_label"),
+            crate::i18n::tr_catalog(lang, status_key),
             true,
-            (!suppress_tooltips).then_some(crate::i18n::tr_catalog(lang, hint)),
+            (!suppress_tooltips).then_some(hint),
             metrics.value(250.0),
             |ui| {
                 ui.spacing_mut().item_spacing.x = metrics.value(8.0);
                 let label = ui.add_sized(
                     egui::vec2(metrics.value(164.0), steps_size.y),
                     egui::Label::new(
-                        RichText::new(crate::i18n::tr_catalog(
-                            lang,
-                            text_expander_setup_state_key(state),
-                        ))
-                        .size(metrics.value(12.0))
-                        .color(color),
+                        RichText::new(crate::i18n::tr_catalog(lang, state_key))
+                            .size(metrics.value(12.0))
+                            .color(color),
                     )
                     .truncate(),
                 );
                 if !suppress_tooltips {
-                    label.on_hover_text(crate::i18n::tr_catalog(lang, hint));
+                    label.on_hover_text(hint);
                 }
                 if crate::ui_style::modern_button(
                     ui,
@@ -552,7 +723,7 @@ impl EntropyApp {
                 )
                 .clicked()
                 {
-                    self.text_expander_ibus_modal = Some(TextExpanderIbusModal::Steps);
+                    self.text_expander_setup_modal = Some(modal);
                 }
             },
         );
@@ -601,7 +772,7 @@ impl EntropyApp {
                 ))
                 .clicked()
                 {
-                    self.text_expander_ibus_modal = Some(TextExpanderIbusModal::UseGnomeSources);
+                    self.text_expander_setup_modal = Some(TextExpanderSetupModal::UseGnomeSources);
                 }
                 if crate::ui_style::modern_button(
                     ui,
@@ -620,12 +791,12 @@ impl EntropyApp {
     /// The setup steps for this desktop, or the question before GNOME's
     /// input sources change.
     #[cfg(target_os = "linux")]
-    pub(super) fn draw_text_expander_ibus_modal(
+    pub(super) fn draw_text_expander_setup_modal(
         &mut self,
         ctx: &egui::Context,
         metrics: crate::ui_style::ResponsiveMetrics,
     ) {
-        let Some(modal) = self.text_expander_ibus_modal else {
+        let Some(modal) = self.text_expander_setup_modal else {
             return;
         };
         let lang = self.app_settings.language;
@@ -633,8 +804,9 @@ impl EntropyApp {
             .max(egui::vec2(1.0, 1.0));
         let size = metrics.size(540.0, 380.0).min(available);
         let title = match modal {
-            TextExpanderIbusModal::Steps => "text_expander.steps_title",
-            TextExpanderIbusModal::UseGnomeSources => "text_expander.gnome_sources_confirm_title",
+            TextExpanderSetupModal::Steps => "text_expander.steps_title",
+            TextExpanderSetupModal::Fcitx5Steps => "text_expander.fcitx5_status",
+            TextExpanderSetupModal::UseGnomeSources => "text_expander.gnome_sources_confirm_title",
         };
         let mut open = true;
         let mut close = false;
@@ -642,7 +814,7 @@ impl EntropyApp {
         crate::ui_style::centered_modal_window(
             ctx,
             crate::i18n::tr_catalog(lang, title),
-            egui::Id::new("text_expander_ibus_modal"),
+            egui::Id::new("text_expander_setup_modal"),
             &mut open,
             size,
         )
@@ -658,14 +830,25 @@ impl EntropyApp {
             );
             crate::ui_style::modal_scroll_content(ui, body, "text_expander_setup_body", |ui| {
                 match modal {
-                    TextExpanderIbusModal::Steps => {
+                    TextExpanderSetupModal::Steps => {
                         let registration = self.ibus_registration.get();
                         let desktop = self.current_text_expander_probe()
                             .map_or_else(crate::linux_text_expander::linux_desktop, |probe| probe.desktop);
                         let nixos = crate::linux_text_expander::nixos() && !registration.system;
                         draw_text_expander_setup_instructions(ui, metrics, lang, desktop, nixos);
                     }
-                    TextExpanderIbusModal::UseGnomeSources => {
+                    TextExpanderSetupModal::Fcitx5Steps => {
+                        if let Some(Err(error)) = &self.fcitx5_setup_result {
+                            ui.add(egui::Label::new(RichText::new(error).color(ui.visuals().error_fg_color)).wrap());
+                        }
+                        for key in ["text_expander.fcitx5_start", "text_expander.fcitx5_install_step",
+                                    "text_expander.fcitx5_restart", "text_expander.fcitx5_enable",
+                                    "text_expander.fcitx5_layout"] {
+                            ui.add(egui::Label::new(crate::i18n::tr_catalog(lang, key)).wrap());
+                            ui.add_space(metrics.value(8.0));
+                        }
+                    }
+                    TextExpanderSetupModal::UseGnomeSources => {
                         ui.add(egui::Label::new(RichText::new(crate::i18n::tr_catalog(
                             lang, "text_expander.gnome_sources_confirm_body"))
                             .size(metrics.value(12.5)).line_height(Some(metrics.value(20.0)))).wrap());
@@ -678,7 +861,7 @@ impl EntropyApp {
             );
             crate::ui_style::allocate_ui_at_rect(ui, footer, |ui| {
                 match modal {
-                    TextExpanderIbusModal::Steps => {
+                    TextExpanderSetupModal::Steps | TextExpanderSetupModal::Fcitx5Steps => {
                         ui.vertical_centered(|ui| {
                             close = crate::ui_style::modern_button(
                                 ui, crate::i18n::tr_catalog(lang, "common.close"),
@@ -686,7 +869,7 @@ impl EntropyApp {
                             ).clicked();
                         });
                     }
-                    TextExpanderIbusModal::UseGnomeSources => {
+                    TextExpanderSetupModal::UseGnomeSources => {
                         // Recheck the real session before enabling confirmation.
                         let blocked = gnome_sources_buttons(
                             self.current_text_expander_probe().as_ref(),
@@ -723,7 +906,7 @@ impl EntropyApp {
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         }
         if !open || close || confirmed || escape {
-            self.text_expander_ibus_modal = None;
+            self.text_expander_setup_modal = None;
         }
     }
 }
@@ -1156,7 +1339,7 @@ const GNOME_SOURCES_FALLBACK_COMMAND: &str = "gsettings set org.gnome.desktop.in
 pub(super) fn text_expander_setup_row_count() -> usize {
     #[cfg(target_os = "linux")]
     {
-        2 + usize::from(
+        4 + usize::from(
             crate::linux_text_expander::linux_desktop()
                 == crate::linux_text_expander::LinuxDesktop::Gnome,
         )
@@ -1438,6 +1621,7 @@ mod setup_state_tests {
     fn probe(desktop: LinuxDesktop, ibus: Option<IbusSession>) -> TextExpanderProbe {
         TextExpanderProbe {
             desktop,
+            fcitx5: None,
             ibus,
             gnome_sources: None,
             kwin_runs_ibus: None,
@@ -1676,10 +1860,11 @@ mod setup_state_tests {
             app.app_settings.language = lang;
             for modal in [
                 None,
-                Some(TextExpanderIbusModal::Steps),
-                Some(TextExpanderIbusModal::UseGnomeSources),
+                Some(TextExpanderSetupModal::Steps),
+                Some(TextExpanderSetupModal::Fcitx5Steps),
+                Some(TextExpanderSetupModal::UseGnomeSources),
             ] {
-                app.text_expander_ibus_modal = modal;
+                app.text_expander_setup_modal = modal;
                 let _ = crate::app::discard_texture_deltas(ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -1695,11 +1880,11 @@ mod setup_state_tests {
                                 row, ui, 452.0, 54.0, metrics, lang, false,
                             );
                         }
-                        app.draw_text_expander_ibus_modal(ui.ctx(), metrics);
+                        app.draw_text_expander_setup_modal(ui.ctx(), metrics);
                     },
                 ));
                 assert_eq!(
-                    app.text_expander_ibus_modal, modal,
+                    app.text_expander_setup_modal, modal,
                     "drawing alone keeps it open"
                 );
             }

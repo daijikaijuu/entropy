@@ -12,19 +12,6 @@ import signal
 import sys
 
 
-try:
-    import gi
-
-    gi.require_version("IBus", "1.0")
-    from gi.repository import Gio, GLib, IBus
-except Exception as exc:  # pragma: no cover - depends on distro packages
-    print(
-        "Entropy IBus backend requires python3-gi and gir1.2-ibus-1.0: "
-        f"{exc}",
-        file=sys.stderr,
-    )
-    sys.exit(1)
-
 ENGINE_DESCRIPTION = "Text expansion for Ergohaven keyboards"
 ENGINE_DESCRIPTORS = (
     {
@@ -580,7 +567,7 @@ class TextExpanderRuntime:
                 for entry in blacklist.replace(";", ",").replace("\n", ",").split(",")
                 if entry.strip().lower().startswith("gnome:")
             }
-            if self._excluded_apps and self._foreground is None:
+            if self._excluded_apps and self._foreground is None and Gio is not None:
                 self._foreground = GnomeExclusionForeground(self.engine.reset)
         rules = []
         primary = _parse_rules_json(_read_json_file(_rules_path()))
@@ -604,20 +591,88 @@ class TextExpanderRuntime:
     def active(self):
         return (self.enabled and bool(self.engine.rules)
                 and (not self._excluded_apps or (
-                    self._foreground.application is not None
+                    self._foreground is not None and self._foreground.application is not None
                     and self._foreground.application not in self._excluded_apps)))
 
     def focus_in(self):
         self.reload_if_needed()
         if self._excluded_apps:
             self.engine.reset()
-            self._foreground.refresh()
+            if self._foreground is not None:
+                self._foreground.refresh()
 
     def focus_out(self):
         if self._excluded_apps:
             self.engine.reset()
-            self._foreground.invalidate()
+            if self._foreground is not None:
+                self._foreground.invalidate()
 
+
+def run_fcitx5():
+    """Serve one focused keyboard context over the addon's private socket."""
+    runtime = TextExpanderRuntime()
+    output = sys.stdout.buffer
+    output.write(b"R")
+    output.flush()
+    focused = False
+    for request in sys.stdin.buffer:
+        if runtime._foreground is not None:
+            context = GLib.MainContext.default()
+            for _ in range(16):
+                if not context.iteration(False):
+                    break
+        match = None
+        if request == b"reset\n":
+            focused = False
+            runtime.focus_out()
+            runtime.engine.reset()
+        else:
+            if not focused:
+                runtime.focus_in()
+                focused = True
+            else:
+                runtime.reload_if_needed()
+            if not runtime.active():
+                runtime.engine.reset()
+            elif request == b"backspace\n":
+                runtime.engine.backspace()
+            else:
+                before = runtime.engine.buffer
+                match = runtime.engine.push_char(request.rstrip(b"\n").decode("utf-8"))
+        if match:
+            count, replacement, cursor = match
+            data = replacement.encode("utf-8")
+            prefix = before[-(count - 1):].encode("utf-8")
+            output.write(f"{count} {cursor} {len(prefix)} {len(data)}\n".encode() + prefix + data)
+        else:
+            output.write(b"0 0 0 0\n")
+        output.flush()
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--fcitx5"]:
+    # GNOME exclusions rely on the Shell foreground service. Without that
+    # service, fail closed for configurations that require it.
+    if _uses_gnome_exclusions():
+        try:
+            from gi.repository import Gio, GLib
+        except ImportError:
+            Gio = GLib = None
+    run_fcitx5()
+    sys.exit(0)
+
+
+try:
+    import gi
+
+    gi.require_version("IBus", "1.0")
+    from gi.repository import Gio, GLib, IBus
+except Exception as exc:  # pragma: no cover - depends on distro packages
+    print(
+        "Entropy IBus backend requires python3-gi and gir1.2-ibus-1.0: "
+        f"{exc}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 
 SHARED_TEXT_EXPANDER_RUNTIME = TextExpanderRuntime()
 

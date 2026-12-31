@@ -4039,12 +4039,13 @@ pub(crate) enum TextExpanderRuleField {
     Replacement,
 }
 
-/// The Text Expander dialog about getting IBus to use the Entropy engine.
+/// Linux input method setup and confirmation dialogs.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum TextExpanderIbusModal {
+pub(crate) enum TextExpanderSetupModal {
     /// What to do on this desktop, step by step.
     Steps,
+    Fcitx5Steps,
     /// Asks before GNOME's English and Russian become the Entropy sources.
     UseGnomeSources,
 }
@@ -5954,7 +5955,7 @@ pub struct EntropyApp {
         std::sync::mpsc::Receiver<crate::linux_text_expander::TextExpanderProbe>,
     )>,
     #[cfg(target_os = "linux")]
-    pub(crate) text_expander_ibus_modal: Option<TextExpanderIbusModal>,
+    pub(crate) text_expander_setup_modal: Option<TextExpanderSetupModal>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) import_progress_started_at: Option<f64>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -5963,6 +5964,8 @@ pub struct EntropyApp {
     pub(crate) import_progress_body: String,
     #[cfg(target_os = "linux")]
     pub(super) linux_setup_task: Option<LinuxSetupTask>,
+    #[cfg(target_os = "linux")]
+    pub(super) fcitx5_setup_result: Option<Result<(), String>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) connect_state: ConnectState,
     /// Running without a window (`--export-layout`): connect, snapshot, exit.

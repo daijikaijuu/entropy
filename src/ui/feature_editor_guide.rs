@@ -31,7 +31,7 @@ impl EntropyApp {
 
     pub(super) fn feature_editor_navigation_blocked(&self, ctx: &egui::Context) -> bool {
         #[cfg(target_os = "linux")]
-        if self.text_expander_ibus_modal.is_some() {
+        if self.text_expander_setup_modal.is_some() {
             return true;
         }
         self.modal_or_popup_open(ctx)

@@ -122,7 +122,7 @@ fn layout_events_end_with_the_service() {
     assert!(!events.following(true));
 }
 
-fn p2p_pair() -> (zbus::blocking::Connection, zbus::blocking::Connection) {
+pub(super) fn p2p_pair() -> (zbus::blocking::Connection, zbus::blocking::Connection) {
     let (client, server) = std::os::unix::net::UnixStream::pair().expect("socket pair");
     let guid = zbus::Guid::generate();
     let server = thread::spawn(move || {

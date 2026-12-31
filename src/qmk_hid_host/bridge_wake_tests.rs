@@ -58,7 +58,11 @@ struct Started {
     opened_on: Arc<Mutex<Option<String>>>,
 }
 
-fn start_bridge(instance: &str, mode: HostDataMode, desktop: CellDesktop) -> Started {
+fn start_bridge(
+    instance: &str,
+    mode: HostDataMode,
+    desktop: impl DesktopSource + Clone + Send + Sync + 'static,
+) -> Started {
     let (owner, recorder) = crate::hid::HidDevice::test_device();
     let opened_on = Arc::new(Mutex::new(None));
     let worker_opened_on = opened_on.clone();
@@ -248,6 +252,82 @@ fn start_idle_layout_bridge(instance: &str, desktop: CellDesktop) -> Started {
         r[..2] == [DATA_LAYOUT, 0]
     });
     started
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fcitx5_switches_reach_hid_even_when_kde_stays_on_us() {
+    struct Controller(Arc<Mutex<&'static str>>);
+
+    #[zbus::interface(name = "org.fcitx.Fcitx.Controller1")]
+    impl Controller {
+        fn current_input_method(&self) -> String {
+            self.0.lock().unwrap().to_string()
+        }
+    }
+
+    struct Kde;
+
+    #[zbus::interface(name = "org.kde.KeyboardLayouts")]
+    impl Kde {
+        #[zbus(name = "getLayout")]
+        fn get_layout(&self) -> u32 {
+            0
+        }
+    }
+
+    #[derive(Clone)]
+    struct Desktop(zbus::blocking::Connection);
+    impl DesktopSource for Desktop {
+        fn volume(&mut self) -> Option<u8> {
+            None
+        }
+        fn media(&mut self) -> Option<MediaInfo> {
+            None
+        }
+        fn layout(&mut self) -> Option<u8> {
+            // The desktop always reports US. Only Fcitx5 changes.
+            let mut tracker = LayoutTracker {
+                ibus: None,
+                fcitx5: crate::linux_text_expander::fcitx5_controller(&self.0),
+                fcitx5_retry_at: Instant::now(),
+                native: Some(NativeLayoutTracker::Kde(KdeLayoutTracker {
+                    connection: self.0.clone(),
+                    layout_codes: KdeLayoutList {
+                        codes: vec!["us".to_owned()],
+                        read_at: Instant::now(),
+                    },
+                })),
+            };
+            tracker.current_layout_index()
+        }
+    }
+
+    let (client, server) = layout_signal_tests::p2p_pair();
+    let method = Arc::new(Mutex::new("keyboard-us"));
+    server.object_server().at(KDE_LAYOUT_PATH, Kde).unwrap();
+    server
+        .object_server()
+        .at("/controller", Controller(method.clone()))
+        .unwrap();
+    let mut started = start_bridge("fcitx5", LAYOUT, Desktop(client));
+    let deadline = Duration::from_secs(5);
+    await_report(&started.recorder, 0, deadline, |r| {
+        r.starts_with(&[DATA_LAYOUT, 0])
+    });
+    for (name, index) in [
+        ("keyboard-ru", 1),
+        ("keyboard-us", 0),
+        ("keyboard-ru-phonetic", 1),
+        ("", 0),
+    ] {
+        let before = started.recorder.requests().len();
+        *method.lock().unwrap() = name;
+        await_report(&started.recorder, before, deadline, |r| {
+            r.starts_with(&[DATA_LAYOUT, index])
+        });
+    }
+    stop_and_join(&mut started.bridge);
 }
 
 #[test]

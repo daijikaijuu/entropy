@@ -131,6 +131,10 @@ layout to the keyboard and corrects firmware state after layout changes made by
 the operating system. Manual Toggle, Sync, English, and Russian actions remain
 available for fully autonomous use.
 
+On Linux, Layout Sync reads Fcitx5 keyboard layouts directly. It follows
+English and Russian switches even when KDE reports a single system layout.
+This works independently of the Text Expander addon.
+
 Entropy shows the Universal Symbols picker section only when connected firmware
 advertises this capability. The catalog intentionally contains only punctuation
 implemented by the firmware; the former Unicode typography, arrows, math, and

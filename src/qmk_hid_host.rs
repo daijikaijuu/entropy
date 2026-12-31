@@ -777,6 +777,12 @@ fn platform_layout_check() -> FeatureCheck {
             label: "Entropy Text Expander / IBus",
             hint: "Uses the EN/RU layout exposed by the active Entropy input source",
         }
+    } else if fcitx5_available() {
+        FeatureCheck {
+            ok: true,
+            label: "Fcitx5 / D-Bus",
+            hint: "Uses the current Fcitx5 keyboard layout on Wayland and X11",
+        }
     } else if kde_layout_available() {
         FeatureCheck {
             ok: true,
@@ -793,7 +799,7 @@ fn platform_layout_check() -> FeatureCheck {
         FeatureCheck {
             ok: false,
             label: "unsupported Wayland session",
-            hint: "Wayland Layout Sync is currently available on GNOME and KDE Plasma",
+            hint: "Wayland Layout Sync is available with Fcitx5, GNOME and KDE Plasma",
         }
     } else if std::env::var_os("DISPLAY").is_some() && x11_dl::xlib::Xlib::open().is_ok() {
         FeatureCheck {
@@ -805,9 +811,27 @@ fn platform_layout_check() -> FeatureCheck {
         FeatureCheck {
             ok: false,
             label: "missing X11 / XKB",
-            hint: "Layout Sync needs GNOME, KDE Plasma or an X11 session",
+            hint: "Layout Sync needs Fcitx5, GNOME, KDE Plasma or an X11 session",
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn fcitx5_available() -> bool {
+    // The settings page redraws more often than the input method changes.
+    static CHECK: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut check = CHECK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, available)) = *check {
+        if at.elapsed() < Duration::from_secs(2) {
+            return available;
+        }
+    }
+    let available = fcitx5_controller()
+        .as_ref()
+        .and_then(crate::linux_text_expander::fcitx5_current_input_method)
+        .is_some();
+    *check = Some((Instant::now(), available));
+    available
 }
 
 #[cfg(target_os = "linux")]
@@ -3857,11 +3881,10 @@ enum NativeLayoutTracker {
 
 #[cfg(target_os = "linux")]
 struct LayoutTracker {
-    // Entropy Text Expander is an IBus input source even on desktops whose
-    // normal layout tracker is KDE or X11. Keep this connection alongside the
-    // native tracker so switching to the Entropy RU/EN source is noticed while
-    // the bridge is already running.
+    // Input methods can change independently of the desktop's layout list.
     ibus: Option<IbusLayoutTracker>,
+    fcitx5: Option<zbus::blocking::Proxy<'static>>,
+    fcitx5_retry_at: Instant,
     native: Option<NativeLayoutTracker>,
 }
 
@@ -3885,7 +3908,13 @@ impl LayoutTracker {
             X11LayoutTracker::new().map(NativeLayoutTracker::X11)
         };
 
-        (ibus.is_some() || native.is_some()).then_some(Self { ibus, native })
+        let fcitx5 = fcitx5_controller();
+        (ibus.is_some() || fcitx5.is_some() || native.is_some()).then_some(Self {
+            ibus,
+            fcitx5,
+            fcitx5_retry_at: Instant::now(),
+            native,
+        })
     }
 
     fn current_layout_index(&mut self) -> Option<u8> {
@@ -3900,12 +3929,39 @@ impl LayoutTracker {
             return Some(layout);
         }
 
+        // Fcitx5 can switch between keyboard-us and keyboard-ru while
+        // Plasma continues reporting its single system layout.
+        if Instant::now() >= self.fcitx5_retry_at {
+            let method = self
+                .fcitx5
+                .as_ref()
+                .and_then(crate::linux_text_expander::fcitx5_current_input_method);
+            if let Some(method) = method {
+                if let Some(code) = method.strip_prefix("keyboard-") {
+                    return layout_code_index(code);
+                }
+            } else {
+                // Retry a stopped daemon without activating it or making
+                // ten failed D-Bus calls per second on other desktops.
+                self.fcitx5_retry_at = Instant::now() + Duration::from_secs(2);
+            }
+        }
+
         match self.native.as_mut()? {
             NativeLayoutTracker::Kde(tracker) => tracker.current_layout_index(),
             NativeLayoutTracker::Ibus => ibus_state.and_then(|state| state.layout),
             NativeLayoutTracker::X11(tracker) => tracker.current_layout_index(),
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn fcitx5_controller() -> Option<zbus::blocking::Proxy<'static>> {
+    let bus = layout_bus(
+        zbus::blocking::connection::Builder::session(),
+        LAYOUT_DBUS_CALL_TIMEOUT,
+    )?;
+    crate::linux_text_expander::fcitx5_controller(&bus)
 }
 
 /// Builds a layout tracker connection whose method calls give up after
@@ -4122,9 +4178,16 @@ const LAYOUT_SIGNALS_RETRY: Duration = Duration::from_secs(10);
 fn follow_layout_signals(events: LayoutEvents) {
     while kde_desktop_session() || gnome_desktop_session() {
         futures_lite::future::block_on(async {
-            if let Some(streams) = layout_signal_streams().await {
-                watch_layout_signals(streams, &events).await;
-            }
+            let Some((streams, mut fcitx5)) = layout_signal_streams().await else {
+                return;
+            };
+            use futures_lite::StreamExt as _;
+            futures_lite::future::race(watch_layout_signals(streams, &events), async {
+                if fcitx5.next().await.is_some() {
+                    events.changed(true);
+                }
+            })
+            .await;
         });
         if !events.following(false) {
             return;
@@ -4158,10 +4221,23 @@ enum IbusSignal {
 /// KDE's layout signals while KDE serves layouts, and IBus's engine signal
 /// while IBus runs; None unless together they announce every layout change.
 #[cfg(target_os = "linux")]
-async fn layout_signal_streams() -> Option<LayoutSignalStreams> {
+async fn layout_signal_streams() -> Option<(LayoutSignalStreams, zbus::MessageStream)> {
+    use crate::linux_text_expander::FCITX5_DESTINATION;
     let session = zbus::Connection::session().await.ok()?;
+    // The Fcitx5 controller has no per-layout switch signal. Keep the
+    // normal 100 ms sampler while it runs, even if KDE also sends signals.
+    let fcitx5 = input_method_started_stream(&session, FCITX5_DESTINATION).await?;
+    let bus = zbus::fdo::DBusProxy::new(&session).await.ok()?;
+    if bus
+        .name_has_owner(FCITX5_DESTINATION.try_into().ok()?)
+        .await
+        .ok()?
+    {
+        return None;
+    }
     let ibus = async { zbus::connection::Builder::ibus()?.build().await };
-    layout_signal_streams_on(&session, ibus, gnome_desktop_session()).await
+    let streams = layout_signal_streams_on(&session, ibus, gnome_desktop_session()).await?;
+    Some((streams, fcitx5))
 }
 
 /// [`layout_signal_streams`] on `session`, with `ibus` connecting to IBus.
@@ -4183,7 +4259,7 @@ async fn layout_signal_streams_on(
     };
     // Watched before IBus is looked for, so that one starting in between is
     // not missed.
-    let started = ibus_started_stream(session).await?;
+    let started = input_method_started_stream(session, IBUS_DESTINATION).await?;
     // With no IBus daemon there is no engine switch to miss. With one, its
     // switches count too: the Entropy engine takes precedence over KDE.
     let ibus = match ibus.await {
@@ -4228,9 +4304,9 @@ fn followed_layout_signals(
     })
 }
 
-/// IBus taking its name on the session bus, as it does when it starts.
+/// Watch a daemon taking its name on the session bus.
 #[cfg(target_os = "linux")]
-async fn ibus_started_stream(session: &zbus::Connection) -> Option<zbus::MessageStream> {
+async fn input_method_started_stream(session: &zbus::Connection, name: &'static str) -> Option<zbus::MessageStream> {
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .sender("org.freedesktop.DBus")
@@ -4239,7 +4315,7 @@ async fn ibus_started_stream(session: &zbus::Connection) -> Option<zbus::Message
         .ok()?
         .member("NameOwnerChanged")
         .ok()?
-        .arg(0, IBUS_DESTINATION)
+        .arg(0, name)
         .ok()?
         .build();
     zbus::MessageStream::for_match_rule(rule, session, None)

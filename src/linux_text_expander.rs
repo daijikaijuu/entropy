@@ -141,16 +141,36 @@ pub(crate) enum Fcitx5Session {
     Active,
 }
 
-fn fcitx5_session() -> Option<Fcitx5Session> {
-    use Fcitx5Session::*;
-    let bus = zbus::blocking::Connection::session().ok()?;
-    let controller = zbus::blocking::Proxy::new(
-        &bus,
-        "org.fcitx.Fcitx5",
+pub(crate) const FCITX5_DESTINATION: &str = "org.fcitx.Fcitx5";
+
+pub(crate) fn fcitx5_controller(
+    bus: &zbus::blocking::Connection,
+) -> Option<zbus::blocking::Proxy<'static>> {
+    zbus::blocking::Proxy::new(
+        bus,
+        FCITX5_DESTINATION,
         "/controller",
         "org.fcitx.Fcitx.Controller1",
     )
-    .ok()?;
+    .ok()
+}
+
+pub(crate) fn fcitx5_current_input_method(
+    controller: &zbus::blocking::Proxy<'_>,
+) -> Option<String> {
+    controller
+        .call_with_flags(
+            "CurrentInputMethod",
+            zbus::proxy::MethodFlags::NoAutoStart.into(),
+            &(),
+        )
+        .ok()?
+}
+
+fn fcitx5_session() -> Option<Fcitx5Session> {
+    use Fcitx5Session::*;
+    let bus = zbus::blocking::Connection::session().ok()?;
+    let controller = fcitx5_controller(&bus)?;
     let addons: Vec<(String, String, String, i32, bool, bool)> = controller
         .call_with_flags(
             "GetAddons",
@@ -172,17 +192,11 @@ fn fcitx5_session() -> Option<Fcitx5Session> {
     // loaded by the same daemon that owns the Fcitx5 controller.
     let dbus = zbus::blocking::fdo::DBusProxy::new(&bus).ok()?;
     let owner = |name: &'static str| dbus.get_name_owner(name.try_into().ok()?).ok();
-    let daemon = owner("org.fcitx.Fcitx5")?;
+    let daemon = owner(FCITX5_DESTINATION)?;
     if owner("org.ergohaven.Entropy.Fcitx5").as_ref() != Some(&daemon) {
         return Some(NotLoaded);
     }
-    let method: String = controller
-        .call_with_flags(
-            "CurrentInputMethod",
-            zbus::proxy::MethodFlags::NoAutoStart.into(),
-            &(),
-        )
-        .ok()??;
+    let method = fcitx5_current_input_method(&controller)?;
     Some(if method.starts_with("keyboard-") {
         Active
     } else {
